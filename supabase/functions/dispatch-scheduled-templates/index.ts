@@ -12,6 +12,7 @@ import {
   sortByReleasePriority,
 } from "../_shared/warmingRelease.ts";
 import { isOutsideWarmingSendWindow } from "../_shared/warmingSendWindow.ts";
+import { isReachableZoomLead, needsReactivationAfterSend, ZOOM_TAG } from "../_shared/zoomLeadBroadcast.ts";
 import {
   pickWhatsAppChannel,
   resolveAgentWhatsAppChannel,
@@ -236,7 +237,7 @@ Deno.serve(async (req) => {
   ];
   const optedOutSet = await fetchOptedOutSet(admin, batchPhones);
   const { keep: sendableRows, cancel: optedOutRows } = partitionOptedOut(rows, optedOutSet, toCanonicalPhone);
-  const results = { picked: rows.length, sent: 0, failed: 0, deferred_quiet_hours: 0, deferred_manual_mode: 0, deferred_warming_active_chat: 0, deferred_warming_paced: 0, deferred_warming_off_hours: 0, deferred_agent_lookup_failed: 0, cancelled: 0 };
+  const results = { picked: rows.length, sent: 0, failed: 0, deferred_quiet_hours: 0, deferred_manual_mode: 0, deferred_warming_active_chat: 0, deferred_warming_paced: 0, deferred_warming_off_hours: 0, deferred_agent_lookup_failed: 0, deferred_zoom_lookup_failed: 0, zoom_leads_reactivated: 0, cancelled: 0 };
   let auth401AlertSent = false;
 
   // CRM-warming rows need two facts the claim RPC doesn't return: whether the
@@ -366,6 +367,61 @@ Deno.serve(async (req) => {
     }
   }
 
+  // Zoom-inclusive broadcasts (broadcasts.include_zoom_leads, migration 0055).
+  // A zoom_scheduled row is normally cancelled below; it may go out only when
+  // it belongs to a broadcast the operator explicitly marked AND the lead's
+  // meeting is already past (re-checked now — the lead may have booked a new
+  // Zoom since the broadcast was queued). Only rows that would otherwise be
+  // cancelled for their zoom tag are looked up, so a tick with none of them
+  // costs nothing extra and every other row takes the unchanged path.
+  const zoomCandidateIds = new Set(
+    sendableRows
+      .filter((r) =>
+        r.conversation_current_tag === ZOOM_TAG &&
+        (r.conversation_status === "active" || r.conversation_status === "paused")
+      )
+      .map((r) => r.id),
+  );
+  const zoomAllowedIds = new Set<string>();
+  let zoomLookupFailed = false;
+  if (zoomCandidateIds.size > 0) {
+    const { data: zoomRows, error: zoomErr } = await admin
+      .from("scheduled_messages")
+      .select("id, broadcasts(include_zoom_leads), conversations(zoom_scheduled_at)")
+      .in("id", [...zoomCandidateIds])
+      .not("broadcast_id", "is", null);
+    if (zoomErr) {
+      // Can't tell a zoom-inclusive broadcast from any other zoom row: defer
+      // these rows (never send, never cancel) and let the next tick decide.
+      zoomLookupFailed = true;
+      await logError({
+        admin,
+        source: "dispatch-scheduled-templates",
+        errorType: "zoom_broadcast_lookup_failed",
+        message: zoomErr.message,
+        context: { row_count: zoomCandidateIds.size },
+      });
+    }
+    const one = <T>(v: unknown): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null)) as T | null;
+    const rowById = new Map(sendableRows.map((r) => [r.id, r]));
+    for (const zr of zoomRows ?? []) {
+      const id = (zr as { id: string }).id;
+      const bc = one<{ include_zoom_leads?: boolean | null }>((zr as { broadcasts?: unknown }).broadcasts);
+      const conv = one<{ zoom_scheduled_at?: string | null }>((zr as { conversations?: unknown }).conversations);
+      const row = rowById.get(id);
+      if (!row || bc?.include_zoom_leads !== true) continue;
+      if (
+        isReachableZoomLead({
+          status: row.conversation_status,
+          tag: row.conversation_current_tag,
+          zoomScheduledAt: conv?.zoom_scheduled_at ?? null,
+        })
+      ) {
+        zoomAllowedIds.add(id);
+      }
+    }
+  }
+
   // Per-channel WhatsApp credentials. The dispatcher serves ALL agents, so it
   // must send each agent's template FROM that agent's own channel — otherwise
   // Meta rejects the template with #132001 (the template lives on the agent's
@@ -412,9 +468,15 @@ Deno.serve(async (req) => {
     // would land in a conversation the agent cannot reply to. Cancel rather than
     // defer so the row doesn't keep re-claiming.
     if (
-      (row.conversation_status !== null && row.conversation_status !== "active") ||
-      (row.conversation_current_tag !== null && BLOCKING_TAGS.has(row.conversation_current_tag))
+      !zoomAllowedIds.has(row.id) &&
+      ((row.conversation_status !== null && row.conversation_status !== "active") ||
+        (row.conversation_current_tag !== null && BLOCKING_TAGS.has(row.conversation_current_tag)))
     ) {
+      if (zoomLookupFailed && zoomCandidateIds.has(row.id)) {
+        await admin.from("scheduled_messages").update({ claimed_at: null }).eq("id", row.id);
+        results.deferred_zoom_lookup_failed++;
+        continue;
+      }
       await admin.from("scheduled_messages").update({ status: "cancelled", claimed_at: null }).eq("id", row.id);
       results.cancelled = (results.cancelled ?? 0) + 1;
       continue;
@@ -527,6 +589,36 @@ Deno.serve(async (req) => {
         attempts: row.attempts + 1,
       }).eq("id", row.id);
       results.sent++;
+      // A paused zoom lead just got a zoom-inclusive broadcast: re-activate the
+      // conversation so the bot and the template's buttons answer the reply.
+      // Guarded on the same state, so a lead re-tagged meanwhile (opted out,
+      // handed to a human) is left alone. The tag stays: it keeps the zoom
+      // history for the KPIs, and the agent loop's Mooz check sees no upcoming
+      // meeting and runs the normal flow.
+      if (
+        zoomAllowedIds.has(row.id) &&
+        row.conversation_id &&
+        needsReactivationAfterSend({ status: row.conversation_status, tag: row.conversation_current_tag })
+      ) {
+        const { error: reErr } = await admin
+          .from("conversations")
+          .update({ status: "active" })
+          .eq("id", row.conversation_id)
+          .eq("status", "paused")
+          .eq("current_tag", ZOOM_TAG);
+        if (reErr) {
+          await logError({
+            admin,
+            source: "dispatch-scheduled-templates",
+            errorType: "zoom_lead_reactivate_failed",
+            message: reErr.message,
+            agentId: row.agent_id,
+            conversationId: row.conversation_id,
+          });
+        } else {
+          results.zoom_leads_reactivated++;
+        }
+      }
     } else {
       const sanitised = text.slice(0, 500);
       await admin.from("error_logs").insert({

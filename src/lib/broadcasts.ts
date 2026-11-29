@@ -19,6 +19,8 @@ export interface BroadcastRow {
   total_recipients: number;
   suppressed_count: number;
   suppressed_breakdown: Record<string, number> | null;
+  /** Leads who already had a Zoom were included (migration 0055). */
+  include_zoom_leads: boolean;
   created_at: string;
 }
 
@@ -59,6 +61,9 @@ export interface EnqueuePayload {
   status_mains?: Array<number | null>;
   status_subs?: Array<number | null>;
   existing_lead_conversation_ids?: string[];
+  /** Also reach leads tagged "zoom scheduled" whose meeting already happened.
+   *  Applies to this broadcast only; default false. */
+  include_zoom_leads?: boolean;
   csv_recipients?: Array<{ phone: string; name?: string; variables?: string[] }>;
 }
 
@@ -67,6 +72,10 @@ export interface EnqueueResult {
   total_recipients: number;
   suppressed_count: number;
   suppressed_breakdown: Record<string, number>;
+  /** How many of the recipients are past-zoom leads (include_zoom_leads only). */
+  zoom_included?: number;
+  /** …and how many of those are already registered students in Fireberry. */
+  zoom_registered?: number;
 }
 
 export async function listBroadcastTemplates(agentId: string): Promise<BroadcastTemplate[]> {
@@ -83,7 +92,7 @@ export async function listBroadcastTemplates(agentId: string): Promise<Broadcast
 export async function listBroadcasts(agentId: string): Promise<BroadcastRow[]> {
   const { data, error } = await supabase
     .from("broadcasts")
-    .select("id, title, template_name, status, scheduled_for, total_recipients, suppressed_count, suppressed_breakdown, created_at")
+    .select("id, title, template_name, status, scheduled_for, total_recipients, suppressed_count, suppressed_breakdown, include_zoom_leads, created_at")
     .eq("agent_id", agentId)
     .order("created_at", { ascending: false })
     .limit(100);
@@ -106,7 +115,7 @@ export type AudiencePreview = Omit<EnqueueResult, "broadcast_id">;
 export async function previewBroadcastAudience(
   payload: Pick<
     EnqueuePayload,
-    "agent_id" | "include_existing" | "registered_from" | "registered_before" | "status_mains" | "status_subs" | "csv_recipients"
+    "agent_id" | "include_existing" | "registered_from" | "registered_before" | "status_mains" | "status_subs" | "include_zoom_leads" | "csv_recipients"
   >,
 ): Promise<AudiencePreview> {
   const { data, error } = await supabase.functions.invoke("broadcast-enqueue", {
