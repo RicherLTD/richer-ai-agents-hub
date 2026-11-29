@@ -434,6 +434,7 @@ export type Database = {
           created_at: string
           created_by: string | null
           id: string
+          include_zoom_leads: boolean
           scheduled_for: string | null
           status: Database["public"]["Enums"]["broadcast_status_enum"]
           suppressed_breakdown: Json
@@ -450,6 +451,7 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           id?: string
+          include_zoom_leads?: boolean
           scheduled_for?: string | null
           status?: Database["public"]["Enums"]["broadcast_status_enum"]
           suppressed_breakdown?: Json
@@ -466,6 +468,7 @@ export type Database = {
           created_at?: string
           created_by?: string | null
           id?: string
+          include_zoom_leads?: boolean
           scheduled_for?: string | null
           status?: Database["public"]["Enums"]["broadcast_status_enum"]
           suppressed_breakdown?: Json

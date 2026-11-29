@@ -45,6 +45,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
   const [timing, setTiming] = useState<"now" | "scheduled">("now");
   const [scheduledFor, setScheduledFor] = useState("");
   const [includeExisting, setIncludeExisting] = useState(false);
+  const [includeZoom, setIncludeZoom] = useState(false);
   const [regFrom, setRegFrom] = useState("");
   const [regTo, setRegTo] = useState("");
   const [statusMains, setStatusMains] = useState<Array<number | null>>([]);
@@ -120,6 +121,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
       regWindow.registered_before,
       statusFilters.status_mains.join(","),
       statusFilters.status_subs.join(","),
+      includeZoom,
       csvKey,
     ],
     queryFn: () =>
@@ -128,6 +130,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
         include_existing: includeExisting,
         ...regWindow,
         ...statusFilters,
+        include_zoom_leads: includeZoom,
         csv_recipients: csv.rows.map((r) => ({ phone: r.phone, name: r.name, variables: r.variables })),
       }),
     enabled: !!agentId && hasAudience,
@@ -157,6 +160,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
         include_existing: includeExisting,
         ...regWindow,
         ...statusFilters,
+        include_zoom_leads: includeZoom,
         csv_recipients: csv.rows.map((r) => ({ phone: r.phone, name: r.name, variables: r.variables })),
       });
       setResult(res);
@@ -201,7 +205,9 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
           שלח לכל הלידים הרשומים של המוצר (הסוכן הפעיל)
         </label>
         <p className="mt-1 text-xs text-muted-foreground">
-          מי שביקש הסרה או שכבר קבע זום יסונן אוטומטית. ניתן לשלב עם קובץ CSV למטה.
+          {includeZoom
+            ? "מי שביקש הסרה יסונן אוטומטית. ניתן לשלב עם קובץ CSV למטה."
+            : "מי שביקש הסרה או שכבר קבע זום יסונן אוטומטית. ניתן לשלב עם קובץ CSV למטה."}
         </p>
         {includeExisting && (
           <div className="mt-3 space-y-1">
@@ -267,6 +273,18 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
         )}
       </div>
 
+      <div className="rounded-md border p-3">
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" checked={includeZoom} onChange={(e) => setIncludeZoom(e.target.checked)} />
+          לכלול גם לידים שכבר קבעו זום
+        </label>
+        <p className="mt-1 text-xs text-muted-foreground">
+          רק בדיוור הזה. נכללים רק לידים שהזום שלהם כבר עבר — מי שיש לו זום שעוד לא התקיים לא יקבל. כשהליד
+          עונה, הבוט חוזר לדבר איתו ומחמם אותו מחדש. מי שביקש הסרה, קטינים ומי שמחכה לטיפול אנושי — לא
+          יקבלו בכל מקרה.
+        </p>
+      </div>
+
       <div>
         <label className="mb-1 block text-sm font-medium">קובץ נמענים (CSV: טלפון, שם) — אופציונלי</label>
         <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && onCsvFile(e.target.files[0])} />
@@ -314,6 +332,17 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
                   : `הדיוור יישלח ל-${preview.data.total_recipients.toLocaleString("he-IL")} לידים`}
                 {preview.isFetching && <span className="ms-2 text-xs text-muted-foreground">(מתעדכן…)</span>}
               </p>
+              {includeZoom && (preview.data.zoom_included ?? 0) > 0 && (
+                <p className="mt-1 text-xs">
+                  כולל {(preview.data.zoom_included ?? 0).toLocaleString("he-IL")} לידים שכבר קבעו זום בעבר.
+                </p>
+              )}
+              {includeZoom && (preview.data.zoom_registered ?? 0) > 0 && (
+                <p className="mt-1 text-xs text-amber-700">
+                  מתוכם {(preview.data.zoom_registered ?? 0).toLocaleString("he-IL")} כבר בסטטוס "נרשם" ב-Fireberry —
+                  אפשר להוציא אותם בסינון הסטטוס הראשי.
+                </p>
+              )}
               {preview.data.suppressed_count > 0 && (
                 <p className="mt-1 text-xs text-muted-foreground">
                   סוננו {preview.data.suppressed_count.toLocaleString("he-IL")} —{" "}
@@ -333,6 +362,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
               ? "לא נכנס אף נמען לתור — הדיוור לא יישלח לאף אחד."
               : `נכנסו לתור: ${result.total_recipients}`}
             {" · "}סוננו: {result.suppressed_count}
+            {(result.zoom_included ?? 0) > 0 && <>{" · "}מתוכם לידים שקבעו זום: {result.zoom_included}</>}
           </p>
           {result.suppressed_count > 0 && (
             <p className="mt-1 text-xs text-muted-foreground">
@@ -361,6 +391,7 @@ export function BroadcastComposer({ onDone }: { onDone: () => void }) {
                 ? `הדיוור ייצא ב-${new Date(scheduledFor).toLocaleString("he-IL")}.`
                 : "הדיוור ייצא עכשיו."}{" "}
               ההודעות יוצאות בהדרגה (כ-50 בדקה), כך שדיוור גדול נמשך זמן.
+              {includeZoom && " הדיוור כולל לידים שכבר קבעו זום, והבוט יחזור לענות להם."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -100,7 +100,12 @@ export function BroadcastList() {
                     )}
                   </Button>
                 </td>
-                <td className="p-2">{b.title}</td>
+                <td className="p-2">
+                  {b.title}
+                  {b.include_zoom_leads && (
+                    <span className="ms-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">כולל זומים</span>
+                  )}
+                </td>
                 <td className="p-2">{b.template_name}</td>
                 <td className="p-2">
                   {b.total_recipients}

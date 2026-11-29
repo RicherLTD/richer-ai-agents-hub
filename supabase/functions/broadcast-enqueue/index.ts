@@ -3,6 +3,7 @@ import { HttpError, jsonResponse, requireAdmin } from "../_shared/auth.ts";
 import { toCanonicalPhone } from "../_shared/normalizePhone.ts";
 import { fetchOptedOutSet } from "../_shared/optedOutLookup.ts";
 import { buildRecipientSet, type RawRecipient } from "../_shared/broadcastRecipients.ts";
+import { isReachableZoomLead, ZOOM_TAG } from "../_shared/zoomLeadBroadcast.ts";
 
 const BLOCKING_TAGS = new Set(["zoom_scheduled", "opted_out", "requires_human", "underage"]);
 const INSERT_CHUNK = 500;
@@ -10,6 +11,9 @@ const INSERT_CHUNK = 500;
  *  include_existing read used to be one unpaged query, so "all leads" silently
  *  meant "the first 1000" — the 2026-08-20 broadcast reached 1000 of 3019. */
 const PAGE_SIZE = 1000;
+/** Fireberry statuscode 2 = נרשם (already a student). Reported, not filtered:
+ *  the operator can exclude them with the status filter. */
+const FB_STATUS_REGISTERED = 2;
 
 interface EnqueueBody {
   agent_id?: string;
@@ -32,6 +36,10 @@ interface EnqueueBody {
    *  composer calls this to show "will send to N" before the operator commits. */
   dry_run?: boolean;
   existing_lead_conversation_ids?: string[];
+  /** Also reach leads tagged zoom_scheduled whose meeting is already past
+   *  (zoomLeadBroadcast.ts). Default false = they stay suppressed. Only this
+   *  broadcast is affected; the dispatcher reads the flag off the broadcast. */
+  include_zoom_leads?: boolean;
   csv_recipients?: Array<{ phone?: string; name?: string; variables?: string[] }>;
 }
 
@@ -89,6 +97,7 @@ Deno.serve(async (req) => {
     const templateLanguage = (body.template_language ?? "he").trim();
     const title = (body.title ?? "").trim();
     const dryRun = body.dry_run === true;
+    const includeZoom = body.include_zoom_leads === true;
     const registeredFrom = parseOptionalIso(body.registered_from, "registered_from");
     const registeredBefore = parseOptionalIso(body.registered_before, "registered_before");
     const mainFilter = statusFilter("fb_status_main", body.status_mains, "status_mains");
@@ -158,8 +167,13 @@ Deno.serve(async (req) => {
         let query = admin
           .from("conversations")
           .select("id, lead_phone, lead_name")
-          .eq("agent_id", agentId)
-          .eq("status", "active");
+          .eq("agent_id", agentId);
+        // A Mooz booking pauses the conversation, so zoom leads are mostly
+        // status='paused'. With the flag, let exactly those rows in; the
+        // per-phone check below still drops anyone whose zoom is upcoming.
+        query = includeZoom
+          ? query.or(`status.eq.active,and(status.eq.paused,current_tag.eq.${ZOOM_TAG})`)
+          : query.eq("status", "active");
         if (registeredFrom) query = query.gte("created_at", registeredFrom);
         if (registeredBefore) query = query.lt("created_at", registeredBefore);
         // Two `or` groups are ANDed: (main in …) AND (sub in …).
@@ -201,18 +215,33 @@ Deno.serve(async (req) => {
 
     const convByPhone = new Map<string, string>();
     const blockedPhones = new Set<string>();
+    /** Zoom leads let through by include_zoom_leads, and which of them are
+     *  already registered students — both only reported to the operator. */
+    const zoomPhones = new Set<string>();
+    const zoomRegisteredPhones = new Set<string>();
+    const now = new Date();
     for (const group of chunk(candidatePhones, INSERT_CHUNK)) {
-      const { data: convs } = await admin
+      const { data: convs, error: convsErr } = await admin
         .from("conversations")
-        .select("id, lead_phone, status, current_tag")
+        .select("id, lead_phone, status, current_tag, zoom_scheduled_at, fb_status_main")
         .eq("agent_id", agentId)
         .in("lead_phone", group);
+      // Fail the broadcast rather than send to people we could not check.
+      if (convsErr) throw new HttpError(500, `failed to check lead tags: ${convsErr.message}`);
       for (const c of convs ?? []) {
         const canon = toCanonicalPhone(c.lead_phone as string);
         if (!canon) continue;
         convByPhone.set(canon, c.id as string);
         const status = (c as { status?: string | null }).status ?? null;
         const tag = (c as { current_tag?: string | null }).current_tag ?? null;
+        const zoomScheduledAt = (c as { zoom_scheduled_at?: string | null }).zoom_scheduled_at ?? null;
+        if (includeZoom && isReachableZoomLead({ status, tag, zoomScheduledAt }, now)) {
+          zoomPhones.add(canon);
+          if ((c as { fb_status_main?: number | null }).fb_status_main === FB_STATUS_REGISTERED) {
+            zoomRegisteredPhones.add(canon);
+          }
+          continue;
+        }
         if ((status !== null && status !== "active") || (tag !== null && BLOCKING_TAGS.has(tag))) {
           blockedPhones.add(canon);
         }
@@ -220,6 +249,8 @@ Deno.serve(async (req) => {
     }
 
     const set = buildRecipientSet({ recipients: raw, optedOutPhones, blockedPhones });
+    const zoomIncluded = set.toSend.filter((r) => zoomPhones.has(r.phone)).length;
+    const zoomRegistered = set.toSend.filter((r) => zoomRegisteredPhones.has(r.phone)).length;
 
     if (dryRun) {
       return jsonResponse(
@@ -228,6 +259,8 @@ Deno.serve(async (req) => {
           total_recipients: set.toSend.length,
           suppressed_count: set.suppressedCount,
           suppressed_breakdown: set.breakdown,
+          zoom_included: zoomIncluded,
+          zoom_registered: zoomRegistered,
         },
         { headers: corsHeaders },
       );
@@ -247,6 +280,7 @@ Deno.serve(async (req) => {
         total_recipients: set.toSend.length,
         suppressed_count: set.suppressedCount,
         suppressed_breakdown: set.breakdown,
+        include_zoom_leads: includeZoom,
         created_by: callerId,
       })
       .select("id")
@@ -298,6 +332,8 @@ Deno.serve(async (req) => {
         total_recipients: set.toSend.length,
         suppressed_count: set.suppressedCount,
         suppressed_breakdown: set.breakdown,
+        zoom_included: zoomIncluded,
+        zoom_registered: zoomRegistered,
       },
       { headers: corsHeaders },
     );
