@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEmbedUrl, signEmbedToken, verifyEmbedSig } from "./embedLink.ts";
+import { buildConversationViewUrlSafe, buildEmbedUrl, signEmbedToken, verifyEmbedSig } from "./embedLink.ts";
 
 const SECRET = "test-secret-123";
 
@@ -54,5 +54,21 @@ describe("buildEmbedUrl", () => {
 
   it("returns null for an invalid phone", async () => {
     expect(await buildEmbedUrl("https://x.com", "bad", "B", SECRET)).toBeNull();
+  });
+});
+
+describe("buildConversationViewUrlSafe", () => {
+  it("equals buildEmbedUrl when all inputs present", async () => {
+    const a = await buildConversationViewUrlSafe("https://app.example.com/", "+972525188599", "B", SECRET);
+    const b = await buildEmbedUrl("https://app.example.com/", "+972525188599", "B", SECRET);
+    expect(a).toBe(b);
+    expect(a).toContain("/embed/c?p=972525188599&product=B&sig=");
+  });
+  it("returns null when any input is missing or phone invalid", async () => {
+    expect(await buildConversationViewUrlSafe(null, "0525188599", "B", SECRET)).toBeNull();
+    expect(await buildConversationViewUrlSafe("https://x.com", "", "B", SECRET)).toBeNull();
+    expect(await buildConversationViewUrlSafe("https://x.com", "0525188599", null, SECRET)).toBeNull();
+    expect(await buildConversationViewUrlSafe("https://x.com", "0525188599", "B", undefined)).toBeNull();
+    expect(await buildConversationViewUrlSafe("https://x.com", "bad", "B", SECRET)).toBeNull();
   });
 });

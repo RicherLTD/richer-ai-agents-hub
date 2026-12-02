@@ -25,6 +25,7 @@ import {
 } from "./fireHandoffWebhook.ts";
 import type { Langfuse } from "./langfuse.ts";
 import { splitRedFlags } from "./redFlagSeverity.ts";
+import { buildConversationViewUrlSafe } from "./embedLink.ts";
 
 
 // Format an ISO timestamp into Asia/Jerusalem date / time / datetime
@@ -796,7 +797,7 @@ export async function runMemoryExtraction(input: RunMemoryExtractionInput): Prom
       // (null id / 30 min) keep older agents working if config isn't seeded.
       const { data: agentRow } = await input.admin
         .from("agents")
-        .select("meeting_type_id, meeting_duration_minutes")
+        .select("meeting_type_id, meeting_duration_minutes, mooz_product_code")
         .eq("id", input.agentId)
         .maybeSingle();
       const meetingTypeId =
@@ -809,6 +810,12 @@ export async function runMemoryExtraction(input: RunMemoryExtractionInput): Prom
       const dashboardBase = input.dashboardBaseUrl?.replace(/\/$/, "") ?? null;
       const il = formatJerusalemTime(zoomScheduledAt);
       const ilEnd = formatJerusalemTime(meetingEndAtIso);
+      const conversationViewUrl = await buildConversationViewUrlSafe(
+        Deno.env.get("DASHBOARD_BASE_URL"),
+        (existing?.lead_phone as string | null | undefined) ?? null,
+        (agentRow?.mooz_product_code as string | null | undefined) ?? null,
+        Deno.env.get("EMBED_LINK_SECRET"),
+      );
       const handoffConv: HandoffConversation = {
         id: input.conversationId,
         lead_phone: (existing?.lead_phone as string | null | undefined) ?? "",
@@ -828,6 +835,7 @@ export async function runMemoryExtraction(input: RunMemoryExtractionInput): Prom
         source_funnel: (existing?.source_funnel as string | null | undefined) ?? null,
         created_at: (existing?.created_at as string | null | undefined) ?? null,
         dashboard_url: dashboardBase ? `${dashboardBase}/conversations/${input.conversationId}` : null,
+        conversation_view_url: conversationViewUrl,
       };
       const handoffMem: HandoffLeadMemory = {
         q1_age: memory.q1_age,

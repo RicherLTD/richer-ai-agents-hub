@@ -77,3 +77,22 @@ export async function buildEmbedUrl(
   const base = baseUrl.replace(/\/$/, "");
   return `${base}/embed/c?p=${p}&product=${product}&sig=${sig}`;
 }
+
+/**
+ * Best-effort embed URL from raw env values; null (never throws) when any
+ * piece is missing. Shared by the handoff payload builders so the panel URL
+ * is identical to the one fired in CONVERSATION_OPENED.
+ */
+export async function buildConversationViewUrlSafe(
+  baseUrl: string | null | undefined,
+  phone: string | null | undefined,
+  product: string | null | undefined,
+  secret: string | null | undefined,
+): Promise<string | null> {
+  if (!baseUrl || !phone || !product || !secret) return null;
+  try {
+    return await buildEmbedUrl(baseUrl, phone, product, secret);
+  } catch {
+    return null;
+  }
+}
