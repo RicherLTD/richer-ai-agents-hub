@@ -111,6 +111,14 @@ export interface HandoffConversation {
   source_funnel: string | null;
   created_at: string | null;
   dashboard_url: string | null;
+
+  /** Signed embed URL of the chat panel (`/embed/c?p=..&product=..&sig=..`)
+   *  for THIS lead. Make writes it into the `pcfconveraiagent` iframe field of
+   *  the lead that receives the bot zoom + summary, so the panel always sits
+   *  on the same lead as the summary. Null when EMBED_LINK_SECRET /
+   *  DASHBOARD_BASE_URL / agent.mooz_product_code is missing or the phone is
+   *  not a canonical IL number. */
+  conversation_view_url: string | null;
 }
 
 export interface HandoffPayload {

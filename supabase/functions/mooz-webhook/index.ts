@@ -35,6 +35,7 @@ import {
   type HandoffConversation,
   type HandoffLeadMemory,
 } from "../_shared/fireHandoffWebhook.ts";
+import { buildConversationViewUrlSafe } from "../_shared/embedLink.ts";
 
 const SOURCE = "mooz-webhook";
 
@@ -511,10 +512,11 @@ async function handleCreatedOrRescheduled(args: {
   let meetingTypeId: string | null = null;
   let meetingDurationMinutes = 30;
   let agentName = "";
+  let moozProductCode: string | null = null;
   if (conversation.agent_id) {
     const { data: agentRow } = await admin
       .from("agents")
-      .select("name, meeting_type_id, meeting_duration_minutes")
+      .select("name, meeting_type_id, meeting_duration_minutes, mooz_product_code")
       .eq("id", conversation.agent_id)
       .maybeSingle();
     if (agentRow) {
@@ -522,6 +524,7 @@ async function handleCreatedOrRescheduled(args: {
       meetingDurationMinutes =
         (agentRow.meeting_duration_minutes as number | null | undefined) ?? 30;
       agentName = (agentRow.name as string | undefined) ?? "";
+      moozProductCode = (agentRow.mooz_product_code as string | null | undefined) ?? null;
     }
   }
 
@@ -532,6 +535,12 @@ async function handleCreatedOrRescheduled(args: {
   const ilEnd = formatJerusalemTime(meetingEndAtIso);
   const dashboardBase = dashboardBaseUrl?.replace(/\/$/, "") ?? null;
 
+  const conversationViewUrl = await buildConversationViewUrlSafe(
+    Deno.env.get("DASHBOARD_BASE_URL"),
+    conversation.lead_phone,
+    moozProductCode,
+    Deno.env.get("EMBED_LINK_SECRET"),
+  );
   const handoffConv: HandoffConversation = {
     id: conversation.id,
     lead_phone: conversation.lead_phone,
@@ -553,6 +562,7 @@ async function handleCreatedOrRescheduled(args: {
     dashboard_url: dashboardBase
       ? `${dashboardBase}/conversations/${conversation.id}`
       : null,
+    conversation_view_url: conversationViewUrl,
   };
   const handoffMem: HandoffLeadMemory = {
     q1_age: (memRow?.q1_age as number | null | undefined) ?? null,

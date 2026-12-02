@@ -25,6 +25,7 @@ const baseConversation: HandoffConversation = {
   source_funnel: "whatsapp_sandbox",
   created_at: "2026-05-13T10:25:00.000Z",
   dashboard_url: "https://richer-ai-agents-hub.vercel.app/conversations/conv-1",
+  conversation_view_url: "https://richer-ai-agents-hub.vercel.app/embed/c?p=972551234567&product=B&sig=abc",
 };
 
 const baseMemory: HandoffLeadMemory = {
@@ -58,6 +59,18 @@ describe("buildHandoffPayload", () => {
       conversation: baseConversation,
       lead_memory: baseMemory,
     });
+  });
+
+  it("passes conversation.conversation_view_url through to the payload", () => {
+    const payload = buildHandoffPayload({
+      agentId: "a",
+      agentName: "x",
+      conversation: baseConversation,
+      leadMemory: baseMemory,
+    });
+    expect(payload.conversation.conversation_view_url).toBe(
+      baseConversation.conversation_view_url,
+    );
   });
 
   it("defaults timestamp to current time when `now` is omitted", () => {
