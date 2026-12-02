@@ -89,10 +89,21 @@ export async function buildConversationViewUrlSafe(
   product: string | null | undefined,
   secret: string | null | undefined,
 ): Promise<string | null> {
-  if (!baseUrl || !phone || !product || !secret) return null;
+  if (!baseUrl || !phone || !product || !secret) {
+    // QA-HUD-1/2: when the deployment is configured (base URL + secret present)
+    // but a per-lead piece is missing, the iframe silently disappears from the
+    // CRM card — e.g. a regression in the agents.mooz_product_code select.
+    // Log WHICH piece is missing (never the values: phone is PII, secret is secret).
+    if (baseUrl && secret) {
+      const missing = [!phone && "phone", !product && "product"].filter(Boolean);
+      console.warn(`[embedLink] conversation_view_url=null although env is configured; missing: ${missing.join(",")}`);
+    }
+    return null;
+  }
   try {
     return await buildEmbedUrl(baseUrl, phone, product, secret);
-  } catch {
+  } catch (err) {
+    console.warn(`[embedLink] buildEmbedUrl failed: ${err instanceof Error ? err.name : "error"}`);
     return null;
   }
 }

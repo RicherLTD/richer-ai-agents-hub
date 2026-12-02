@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildConversationViewUrlSafe, buildEmbedUrl, signEmbedToken, verifyEmbedSig } from "./embedLink.ts";
 
 const SECRET = "test-secret-123";
@@ -70,5 +70,22 @@ describe("buildConversationViewUrlSafe", () => {
     expect(await buildConversationViewUrlSafe("https://x.com", "0525188599", null, SECRET)).toBeNull();
     expect(await buildConversationViewUrlSafe("https://x.com", "0525188599", "B", undefined)).toBeNull();
     expect(await buildConversationViewUrlSafe("https://x.com", "bad", "B", SECRET)).toBeNull();
+  });
+  describe("QA-HUD-1/2 warn on silent null", () => {
+    afterEach(() => vi.restoreAllMocks());
+    it("warns (without PII/secret) when env configured but product missing", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(await buildConversationViewUrlSafe("https://x.com", "0525188599", null, SECRET)).toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const msg = String(warn.mock.calls[0][0]);
+      expect(msg).toContain("missing: product");
+      expect(msg).not.toContain("0525188599");
+      expect(msg).not.toContain(SECRET);
+    });
+    it("stays quiet when env itself is not configured", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(await buildConversationViewUrlSafe(undefined, "0525188599", "B", undefined)).toBeNull();
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 });
